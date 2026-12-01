@@ -60,10 +60,15 @@ public final class IdentityInjector {
                 "      Intl.DateTimeFormat.prototype.resolvedOptions = function(){\n" +
                 "        var o = orig.call(this); o.timeZone = cfg.tz; return o;\n" +
                 "      };\n" +
-                "      var origTz = Date.prototype.toTimeString;\n" +
-                "      Date.prototype.toTimeString = function(){\n" +
-                "        var s = origTz.call(this); return s;\n" +
-                "      };\n" +
+                "      try {\n" +
+                "        var dtf = new Intl.DateTimeFormat('en-US',{timeZone:cfg.tz,hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});\n" +
+                "        var origOffset = Date.prototype.getTimezoneOffset;\n" +
+                "        Date.prototype.getTimezoneOffset = function(){\n" +
+                "          try { var p={}; dtf.formatToParts(this).forEach(function(x){p[x.type]=x.value;});\n" +
+                "            var asUTC=Date.UTC(+p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second);\n" +
+                "            return (this.getTime()-asUTC)/60000; } catch(e){ return origOffset.call(this); }\n" +
+                "        };\n" +
+                "      } catch(e) {}\n" +
                 "    }\n" +
                 "    if (cfg.lang) {\n" +
                 "      try { Object.defineProperty(navigator,'language',{get:function(){return cfg.lang;},configurable:true}); } catch(e) {}\n" +
@@ -75,6 +80,15 @@ public final class IdentityInjector {
                 "        navigator.geolocation.getCurrentPosition = function(ok){ ok(fake); };\n" +
                 "        navigator.geolocation.watchPosition = function(ok){ ok(fake); return 1; };\n" +
                 "        navigator.geolocation.clearWatch = function(){};\n" +
+                "      } catch(e) {}\n" +
+                "      try {\n" +
+                "        if (navigator.permissions && navigator.permissions.query) {\n" +
+                "          var origQuery = navigator.permissions.query.bind(navigator.permissions);\n" +
+                "          navigator.permissions.query = function(desc){\n" +
+                "            if (desc && desc.name === 'geolocation') return Promise.resolve({state:'granted',onchange:null});\n" +
+                "            return origQuery(desc);\n" +
+                "          };\n" +
+                "        }\n" +
                 "      } catch(e) {}\n" +
                 "    }\n" +
                 "  } catch(e) {}\n" +

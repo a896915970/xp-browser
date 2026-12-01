@@ -17,6 +17,10 @@ public final class ProxyManager {
 
     private ProxyManager() {}
 
+    public static boolean isReady() {
+        return ProxyBridge.currentPort() > 0;
+    }
+
     public static boolean isSupported() {
         try {
             return WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE);
@@ -55,7 +59,20 @@ public final class ProxyManager {
         } catch (Throwable t) {
             ProxyBridge.stop();
             XpLog.e("ProxyManager", "apply failed", t);
+            applyBlackhole(main);
             callback.onResult(false, "代理应用失败: " + t.getMessage());
+        }
+    }
+
+    private static void applyBlackhole(Handler main) {
+        try {
+            ProxyConfig config = new ProxyConfig.Builder()
+                    .addProxyRule("http://127.0.0.1:9")
+                    .build();
+            ProxyController.getInstance().setProxyOverride(config, main::post, () ->
+                    XpLog.w("ProxyManager", "fail-closed blackhole applied"));
+        } catch (Throwable t) {
+            XpLog.e("ProxyManager", "blackhole failed", t);
         }
     }
 

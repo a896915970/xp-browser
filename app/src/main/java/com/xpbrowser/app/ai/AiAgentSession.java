@@ -142,7 +142,7 @@ public final class AiAgentSession {
                     + " 步。\n" + (lastToolResult.isEmpty() ? "" : "上一步工具结果：" + lastToolResult + "\n")
                     + "当前页面快照：\n" + safe);
             messages.put(page);
-            AiClient.chat(config, messages, new AiClient.Callback() {
+            AiClient.chat(appContext, config, messages, new AiClient.Callback() {
                 @Override public void onResult(String content) {
                     if (running) handle(content, currentStep);
                 }

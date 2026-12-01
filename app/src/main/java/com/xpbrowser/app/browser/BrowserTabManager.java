@@ -23,6 +23,8 @@ import androidx.webkit.WebViewFeature;
 import com.xpbrowser.app.core.XpLog;
 import com.xpbrowser.app.data.BrowserDatabase;
 import com.xpbrowser.app.home.HomeBridge;
+import com.xpbrowser.app.privacy.PrivacyInjector;
+import com.xpbrowser.app.privacy.PrivacySettings;
 import com.xpbrowser.app.identity.IdentityInjector;
 import com.xpbrowser.app.identity.IdentityProfile;
 
@@ -100,6 +102,8 @@ public class BrowserTabManager {
     private BrowserWebView createWebView(boolean incognito) {
         BrowserWebView webView = new BrowserWebView(activity);
         webView.setBackgroundColor(0xFF080B12);
+        android.webkit.CookieManager.getInstance()
+                .setAcceptThirdPartyCookies(webView, !PrivacySettings.blockThirdPartyCookies(activity));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -129,6 +133,7 @@ public class BrowserTabManager {
             // 主页快捷方式使用 localStorage；无痕标签仍保留本地存储以显示主页配置。
             settings.setDomStorageEnabled(true);
         }
+        PrivacyInjector.apply(activity, webView);
         webView.addJavascriptInterface(new HomeBridge(activity, webView), "__xpHome");
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setLongClickable(false);
@@ -235,6 +240,17 @@ public class BrowserTabManager {
                 listener.onDownloadRequested(url, userAgent, contentDisposition, mimeType));
         injectFilePickerPolyfill(webView);
         return webView;
+    }
+
+    public void applyPrivacyToAll() {
+        for (BrowserTab tab : tabs) {
+            if (tab.webView != null) {
+                PrivacyInjector.apply(activity, tab.webView);
+                android.webkit.CookieManager.getInstance()
+                        .setAcceptThirdPartyCookies(tab.webView,
+                                !PrivacySettings.blockThirdPartyCookies(activity));
+            }
+        }
     }
 
     public void switchTo(int index) {

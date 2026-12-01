@@ -31,6 +31,7 @@ import com.xpbrowser.app.identity.IdentityProfile;
 import com.xpbrowser.app.identity.IdentitySyncManager;
 import com.xpbrowser.app.identity.IpGeoLookup;
 import com.xpbrowser.app.proxy.ProxyManager;
+import com.xpbrowser.app.privacy.PrivacySettings;
 import com.xpbrowser.app.proxy.ProxyProfile;
 
 import java.util.List;
@@ -142,6 +143,22 @@ public class SettingsActivity extends Activity {
                 prefs.edit().putBoolean("auto_relock", isChecked).apply());
         root.addView(autoRelock);
 
+        addSection(root, "隐私与防泄露");
+        root.addView(privacyCheck("严格代理模式（代理失败时阻止直连）", "strict_proxy", true));
+        root.addView(privacyCheck("禁用 WebRTC（防止真实 IP 泄露）", "block_webrtc", true));
+        root.addView(privacyCheck("禁用 QUIC / HTTP3（尽力而为）", "block_quic", true));
+        root.addView(privacyCheck("阻止第三方 Cookie", "block_third_party_cookies", true));
+        root.addView(privacyCheck("禁用 DNS 预取 / 预连接", "block_dns_prefetch", true));
+        root.addView(privacyCheck("代理时禁用系统下载器", "block_system_downloader", true));
+        addRow(root, "隐私诊断", "查看当前代理与伪装状态", v -> showPrivacyDiagnostics());
+
+        TextView privacyNote = new TextView(this);
+        privacyNote.setText("说明：WebView 没有公开 API 可绝对关闭 QUIC；代理开启时 Chromium 通常回退 TCP。位置信息在身份配置启用时会返回伪装坐标。");
+        privacyNote.setTextColor(ThemeManager.subtext(this));
+        privacyNote.setTextSize(11);
+        privacyNote.setPadding(0, dp(4), 0, dp(8));
+        root.addView(privacyNote);
+
         addSection(root, "数据");
         addRow(root, "清除 Cookie", "点击清除", v -> {
             android.webkit.CookieManager.getInstance().removeAllCookies(null);
@@ -179,12 +196,47 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = new TextView(this);
-        note.setText("XP浏览器 0.9.9 · 日志接口已预留");
+        note.setText("XP浏览器 0.9.10 · 隐私防护");
         note.setTextColor(ThemeManager.subtext(this));
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
         root.addView(note);
         return scroll;
+    }
+
+    private void showPrivacyDiagnostics() {
+        ProxyProfile proxy = ProxyProfile.load(this);
+        IdentityProfile identity = IdentityProfile.load(this);
+        String text = "代理配置：" + (proxy.enabled ? (proxy.type + " " + proxy.host + ":" + proxy.port) : "关闭")
+                + "\n代理桥：" + (ProxyManager.isReady() ? "运行中" : (proxy.enabled ? "未就绪（严格模式会阻止直连）" : "未启用"))
+                + "\nWebRTC：" + (PrivacySettings.blockWebrtc(this) ? "已禁用" : "允许")
+                + "\nQUIC/HTTP3：" + (PrivacySettings.blockQuic(this) ? "已请求禁用（WebView 无公开硬关闭 API）" : "允许")
+                + "\nDNS 预取：" + (PrivacySettings.blockDnsPrefetch(this) ? "已禁用" : "允许")
+                + "\n第三方 Cookie：" + (PrivacySettings.blockThirdPartyCookies(this) ? "已阻止" : "允许")
+                + "\n代理下载：" + (PrivacySettings.blockSystemDownloader(this) ? "走代理" : "允许系统下载器")
+                + "\n\n身份伪装：" + (identity.enabled ? "开启" : "关闭")
+                + "\n时区：" + (identity.timezone == null || identity.timezone.isEmpty() ? "未设置" : identity.timezone)
+                + "\n语言：" + identity.language
+                + "\n位置：" + (identity.hasGeo() ? identity.latitude + ", " + identity.longitude : "未设置");
+        new AlertDialog.Builder(this)
+                .setTitle("隐私诊断")
+                .setMessage(text)
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    private CheckBox privacyCheck(String label, String key, boolean defaultValue) {
+        CheckBox box = new CheckBox(this);
+        box.setText(label);
+        box.setTextColor(ThemeManager.text(this));
+        box.setTextSize(14);
+        box.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF4DA3FF));
+        box.setChecked(PrivacySettings.prefs(this).getBoolean(key, defaultValue));
+        box.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            PrivacySettings.set(this, key, isChecked);
+            setResult(RESULT_OK);
+        });
+        return box;
     }
 
     private void addSection(LinearLayout root, String text) {
@@ -434,7 +486,7 @@ public class SettingsActivity extends Activity {
             }
             test.setEnabled(false);
             test.setText("正在测试…");
-            AiClient.listModels(testConfig, new AiClient.ModelsCallback() {
+            AiClient.listModels(this, testConfig, new AiClient.ModelsCallback() {
                 @Override public void onResult(List<String> models) {
                     test.setEnabled(true);
                     test.setText("测试接口并获取模型");

@@ -3,6 +3,7 @@ package com.xpbrowser.app.ui;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -42,17 +44,24 @@ import com.xpbrowser.app.browser.BrowserSession;
 import com.xpbrowser.app.browser.BrowserTab;
 import com.xpbrowser.app.browser.BrowserTabManager;
 import com.xpbrowser.app.core.ThemeManager;
+import com.xpbrowser.app.core.XpHttp;
 import com.xpbrowser.app.core.XpLog;
 import com.xpbrowser.app.data.BrowserDatabase;
 import com.xpbrowser.app.identity.IdentityProfile;
 import com.xpbrowser.app.identity.IdentitySyncManager;
 import com.xpbrowser.app.model.SiteEntry;
+import com.xpbrowser.app.privacy.PrivacySettings;
+import com.xpbrowser.app.proxy.ProxyBridge;
 import com.xpbrowser.app.proxy.ProxyManager;
 import com.xpbrowser.app.proxy.ProxyProfile;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.List;
 import java.util.Locale;
 
@@ -70,6 +79,7 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     private boolean locked = false;
     private String lastIdentityKey = "";
     private String lastThemeKey = "";
+    private String lastPrivacyKey = "";
     private float lastDesktopScale = 0.45f;
     private SharedPreferences settings;
     private IdentityProfile identityProfile;
@@ -155,12 +165,21 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         identityProfile = IdentityProfile.load(this);
         tabManager.setIdentityProfile(identityProfile);
         lastIdentityKey = identityKey(identityProfile);
+        lastPrivacyKey = privacyKey();
     }
 
     private String identityKey(IdentityProfile profile) {
         if (profile == null) return "";
         return profile.enabled + "|" + profile.timezone + "|" + profile.language + "|"
                 + profile.latitude + "|" + profile.longitude;
+    }
+
+    private String privacyKey() {
+        return PrivacySettings.strictProxy(this) + "|" + PrivacySettings.blockWebrtc(this)
+                + "|" + PrivacySettings.blockQuic(this) + "|"
+                + PrivacySettings.blockThirdPartyCookies(this) + "|"
+                + PrivacySettings.blockDnsPrefetch(this) + "|"
+                + PrivacySettings.blockSystemDownloader(this);
     }
 
     private void applyProxyOnStartup() {
@@ -300,6 +319,11 @@ public class MainActivity extends Activity implements ChromeView.Listener,
             tabManager.applyIdentity(identityProfile);
         } else {
             tabManager.setIdentityProfile(identityProfile);
+        }
+        String pk = privacyKey();
+        if (!pk.equals(lastPrivacyKey)) {
+            lastPrivacyKey = pk;
+            tabManager.applyPrivacyToAll();
         }
         float scale = settings.getFloat("desktop_scale", 0.45f);
         if (Math.abs(scale - lastDesktopScale) > 0.001f) {
@@ -593,6 +617,11 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     @Override
     public void onLoadUrl(String input) {
         removeErrorOverlay();
+        ProxyProfile proxy = ProxyProfile.load(this);
+        if (proxy.enabled && !ProxyManager.isReady()) {
+            Toast.makeText(this, "代理未就绪，已阻止直连", Toast.LENGTH_SHORT).show();
+            return;
+        }
         String value = input == null ? "" : input.trim();
         if (value.isEmpty()) {
             Toast.makeText(this, "请输入网址或搜索内容", Toast.LENGTH_SHORT).show();
@@ -927,6 +956,11 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     }
 
     private void handleDownload(String url, String userAgent, String contentDisposition, String mimeType) {
+        ProxyProfile proxy = ProxyProfile.load(this);
+        if (proxy.enabled && PrivacySettings.blockSystemDownloader(this)) {
+            downloadThroughProxy(url, userAgent, contentDisposition, mimeType);
+            return;
+        }
         try {
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setMimeType(mimeType);
@@ -947,6 +981,53 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         }
     }
 
+    private void downloadThroughProxy(String url, String userAgent, String contentDisposition, String mimeType) {
+        if (url.startsWith("blob:") || url.startsWith("data:")) {
+            Toast.makeText(this, "代理模式下暂不支持 blob/data 下载", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "代理下载中…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = XpHttp.open(this, new URL(url));
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(120000);
+                if (userAgent != null) conn.setRequestProperty("User-Agent", userAgent);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
+                String filename = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
+                String mime = mimeType == null || mimeType.isEmpty()
+                        ? conn.getContentType() : mimeType;
+                if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/XP浏览器");
+                Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (target == null) throw new IllegalStateException("无法创建下载文件");
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = getContentResolver().openOutputStream(target)) {
+                    if (out == null) throw new IllegalStateException("无法写入下载文件");
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    out.flush();
+                }
+                XpLog.i("Download", "proxy download done " + filename);
+                runOnUiThread(() -> Toast.makeText(this,
+                        "下载完成：Download/XP浏览器/" + filename, Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                XpLog.e("Download", "proxy download failed", e);
+                runOnUiThread(() -> Toast.makeText(this,
+                        "下载失败：" + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "xp-proxy-download").start();
+    }
+
     @Override
     public void onTabStateChanged(BrowserTab tab) {
         if (tab == null) return;
@@ -959,6 +1040,12 @@ public class MainActivity extends Activity implements ChromeView.Listener,
 
     @Override
     public void onPageStarted(BrowserTab tab, String url) {
+        if ((url.startsWith("http://") || url.startsWith("https://"))
+                && ProxyProfile.load(this).enabled && !ProxyManager.isReady()) {
+            tab.webView.stopLoading();
+            showErrorOverlay(url, "代理未就绪，已阻止直连");
+            return;
+        }
         if (tab == tabManager.active()) {
             if (errorOverlay != null) removeErrorOverlay();
             chrome.setIncognito(tab.incognito);

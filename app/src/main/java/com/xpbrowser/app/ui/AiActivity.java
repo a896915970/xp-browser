@@ -324,7 +324,7 @@ public class AiActivity extends Activity {
             page.put("content", "用户任务：" + instruction + "\n当前是第 " + (step + 1) + " 步。\n"
                     + "当前页面快照：\n" + safeSnapshot);
             messages.put(page);
-            AiClient.chat(aiConfig, messages, new AiClient.Callback() {
+            AiClient.chat(this, aiConfig, messages, new AiClient.Callback() {
                 @Override public void onResult(String content) {
                     if (agentRunning) handleAgentResult(content, instruction, step);
                 }

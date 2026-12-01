@@ -3,6 +3,9 @@ package com.xpbrowser.app.ai;
 import android.os.Handler;
 import android.os.Looper;
 
+import android.content.Context;
+
+import com.xpbrowser.app.core.XpHttp;
 import com.xpbrowser.app.core.XpLog;
 
 import org.json.JSONArray;
@@ -41,7 +44,7 @@ public final class AiClient {
         return base;
     }
 
-    public static void listModels(AiConfig config, ModelsCallback callback) {
+    public static void listModels(Context context, AiConfig config, ModelsCallback callback) {
         new Thread(() -> {
             HttpURLConnection connection = null;
             try {
@@ -51,7 +54,7 @@ public final class AiClient {
                 }
                 String endpoint = baseUrl(config.endpoint) + "/models";
                 URL url = new URL(endpoint);
-                connection = (HttpURLConnection) url.openConnection();
+                connection = XpHttp.open(context, url);
                 connection.setRequestMethod("GET");
                 connection.setConnectTimeout(20000);
                 connection.setReadTimeout(30000);
@@ -95,7 +98,7 @@ public final class AiClient {
         }, "xp-ai-models").start();
     }
 
-    public static void chat(AiConfig config, JSONArray messages, Callback callback) {
+    public static void chat(Context context, AiConfig config, JSONArray messages, Callback callback) {
         new Thread(() -> {
             HttpURLConnection connection = null;
             try {
@@ -110,7 +113,7 @@ public final class AiClient {
                 body.put("stream", false);
 
                 URL url = new URL(endpoint);
-                connection = (HttpURLConnection) url.openConnection();
+                connection = XpHttp.open(context, url);
                 connection.setRequestMethod("POST");
                 connection.setConnectTimeout(20000);
                 connection.setReadTimeout(60000);
