@@ -11,8 +11,8 @@ android {
         applicationId = "com.xpbrowser.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = 46
-        versionName = "0.9.10"
+        versionCode = 47
+        versionName = "0.9.11"
     }
 
     buildTypes {

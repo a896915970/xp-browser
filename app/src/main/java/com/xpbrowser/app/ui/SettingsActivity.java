@@ -143,21 +143,9 @@ public class SettingsActivity extends Activity {
                 prefs.edit().putBoolean("auto_relock", isChecked).apply());
         root.addView(autoRelock);
 
-        addSection(root, "隐私与防泄露");
-        root.addView(privacyCheck("严格代理模式（代理失败时阻止直连）", "strict_proxy", true));
-        root.addView(privacyCheck("禁用 WebRTC（防止真实 IP 泄露）", "block_webrtc", true));
-        root.addView(privacyCheck("禁用 QUIC / HTTP3（尽力而为）", "block_quic", true));
-        root.addView(privacyCheck("阻止第三方 Cookie", "block_third_party_cookies", true));
-        root.addView(privacyCheck("禁用 DNS 预取 / 预连接", "block_dns_prefetch", true));
-        root.addView(privacyCheck("代理时禁用系统下载器", "block_system_downloader", true));
+        addSection(root, "隐私");
+        addRow(root, "隐私与防泄露", "WebRTC / DNS / 下载", v -> showPrivacyDialog());
         addRow(root, "隐私诊断", "查看当前代理与伪装状态", v -> showPrivacyDiagnostics());
-
-        TextView privacyNote = new TextView(this);
-        privacyNote.setText("说明：WebView 没有公开 API 可绝对关闭 QUIC；代理开启时 Chromium 通常回退 TCP。位置信息在身份配置启用时会返回伪装坐标。");
-        privacyNote.setTextColor(ThemeManager.subtext(this));
-        privacyNote.setTextSize(11);
-        privacyNote.setPadding(0, dp(4), 0, dp(8));
-        root.addView(privacyNote);
 
         addSection(root, "数据");
         addRow(root, "清除 Cookie", "点击清除", v -> {
@@ -196,7 +184,7 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = new TextView(this);
-        note.setText("XP浏览器 0.9.10 · 隐私防护");
+        note.setText("XP浏览器 0.9.11 · 隐私防护");
         note.setTextColor(ThemeManager.subtext(this));
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -225,17 +213,52 @@ public class SettingsActivity extends Activity {
                 .show();
     }
 
-    private CheckBox privacyCheck(String label, String key, boolean defaultValue) {
+    private void showPrivacyDialog() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        CheckBox strict = privacyBox("严格代理模式（代理失败时阻止直连）", "strict_proxy", true);
+        CheckBox webrtc = privacyBox("禁用 WebRTC（防止真实 IP 泄露）", "block_webrtc", true);
+        CheckBox quic = privacyBox("禁用 QUIC / HTTP3（尽力而为）", "block_quic", true);
+        CheckBox third = privacyBox("阻止第三方 Cookie", "block_third_party_cookies", true);
+        CheckBox dns = privacyBox("禁用 DNS 预取 / 预连接", "block_dns_prefetch", true);
+        CheckBox download = privacyBox("代理时使用内置代理下载（关闭则用系统下载器，会绕过代理）", "block_system_downloader", true);
+        root.addView(strict); root.addView(webrtc); root.addView(quic);
+        root.addView(third); root.addView(dns); root.addView(download);
+
+        TextView note = new TextView(this);
+        note.setText("说明：WebView 没有公开 API 可绝对关闭 QUIC；代理开启时 Chromium 通常回退 TCP。关闭“内置代理下载”后，系统下载器可能绕过代理并暴露真实 IP。");
+        note.setTextColor(ThemeManager.subtext(this));
+        note.setTextSize(11);
+        note.setPadding(0, dp(8), 0, dp(4));
+        root.addView(note);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("隐私与防泄露")
+                .setView(root)
+                .setPositiveButton("保存", (d, w) -> {
+                    PrivacySettings.set(this, "strict_proxy", strict.isChecked());
+                    PrivacySettings.set(this, "block_webrtc", webrtc.isChecked());
+                    PrivacySettings.set(this, "block_quic", quic.isChecked());
+                    PrivacySettings.set(this, "block_third_party_cookies", third.isChecked());
+                    PrivacySettings.set(this, "block_dns_prefetch", dns.isChecked());
+                    PrivacySettings.set(this, "block_system_downloader", download.isChecked());
+                    setResult(RESULT_OK);
+                    Toast.makeText(this, "隐私设置已保存", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.show();
+    }
+
+    private CheckBox privacyBox(String label, String key, boolean defaultValue) {
         CheckBox box = new CheckBox(this);
         box.setText(label);
         box.setTextColor(ThemeManager.text(this));
         box.setTextSize(14);
         box.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF4DA3FF));
         box.setChecked(PrivacySettings.prefs(this).getBoolean(key, defaultValue));
-        box.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            PrivacySettings.set(this, key, isChecked);
-            setResult(RESULT_OK);
-        });
         return box;
     }
 

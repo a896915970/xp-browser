@@ -982,8 +982,31 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     }
 
     private void downloadThroughProxy(String url, String userAgent, String contentDisposition, String mimeType) {
-        if (url.startsWith("blob:") || url.startsWith("data:")) {
-            Toast.makeText(this, "代理模式下暂不支持 blob/data 下载", Toast.LENGTH_SHORT).show();
+        String filename = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
+        if (url.startsWith("data:")) {
+            downloadDataUrl(url, filename, mimeType);
+            return;
+        }
+        if (url.startsWith("blob:")) {
+            WebView source = webView();
+            if (source == null) {
+                Toast.makeText(this, "找不到当前页面，无法读取 blob 下载", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(this, "正在读取页面文件…", Toast.LENGTH_SHORT).show();
+            String js = "(async function(){try{var r=await fetch(" + JSONObject.quote(url)
+                    + ");var b=await r.blob();var f=new FileReader();return await new Promise(function(res,rej){f.onload=function(){res(f.result);};f.onerror=rej;f.readAsDataURL(b);});}catch(e){return 'ERR:'+e;}})()";
+            source.evaluateJavascript(js, value -> {
+                String data = value;
+                try { data = new JSONObject("{\"v\":" + value + "}").getString("v"); }
+                catch (Exception ignored) {}
+                if (data != null && data.startsWith("data:")) {
+                    downloadDataUrl(data, filename, mimeType);
+                } else {
+                    Toast.makeText(this, "无法读取页面文件下载", Toast.LENGTH_SHORT).show();
+                    XpLog.w("Download", "blob read failed: " + value);
+                }
+            });
             return;
         }
         Toast.makeText(this, "代理下载中…", Toast.LENGTH_SHORT).show();
@@ -996,25 +1019,10 @@ public class MainActivity extends Activity implements ChromeView.Listener,
                 if (userAgent != null) conn.setRequestProperty("User-Agent", userAgent);
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
-                String filename = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
                 String mime = mimeType == null || mimeType.isEmpty()
                         ? conn.getContentType() : mimeType;
                 if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
-                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/XP浏览器");
-                Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (target == null) throw new IllegalStateException("无法创建下载文件");
-                try (InputStream in = conn.getInputStream();
-                     OutputStream out = getContentResolver().openOutputStream(target)) {
-                    if (out == null) throw new IllegalStateException("无法写入下载文件");
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                    out.flush();
-                }
+                saveDownloadStream(filename, mime, conn.getInputStream());
                 XpLog.i("Download", "proxy download done " + filename);
                 runOnUiThread(() -> Toast.makeText(this,
                         "下载完成：Download/XP浏览器/" + filename, Toast.LENGTH_LONG).show());
@@ -1026,6 +1034,67 @@ public class MainActivity extends Activity implements ChromeView.Listener,
                 if (conn != null) conn.disconnect();
             }
         }, "xp-proxy-download").start();
+    }
+
+    private void downloadDataUrl(String dataUrl, String filename, String mimeType) {
+        try {
+            int comma = dataUrl.indexOf(',');
+            if (comma < 0) throw new IllegalArgumentException("无效 data URL");
+            String meta = dataUrl.substring(0, comma);
+            boolean base64 = meta.contains(";base64");
+            String payload = dataUrl.substring(comma + 1);
+            byte[] bytes = base64
+                    ? android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                    : Uri.decode(payload).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            String mime = mimeType == null || mimeType.isEmpty() ? "application/octet-stream" : mimeType;
+            new Thread(() -> {
+                try {
+                    saveDownloadBytes(filename, mime, bytes);
+                    XpLog.i("Download", "data download done " + filename);
+                    runOnUiThread(() -> Toast.makeText(this,
+                            "下载完成：Download/XP浏览器/" + filename, Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    XpLog.e("Download", "data download failed", e);
+                    runOnUiThread(() -> Toast.makeText(this,
+                            "下载失败：" + e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }, "xp-data-download").start();
+        } catch (Exception e) {
+            Toast.makeText(this, "下载失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveDownloadStream(String filename, String mime, InputStream in) throws Exception {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/XP浏览器");
+        Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (target == null) throw new IllegalStateException("无法创建下载文件");
+        try (InputStream input = in;
+             OutputStream out = getContentResolver().openOutputStream(target)) {
+            if (out == null) throw new IllegalStateException("无法写入下载文件");
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = input.read(buf)) != -1) out.write(buf, 0, n);
+            out.flush();
+        }
+    }
+
+    private void saveDownloadBytes(String filename, String mime, byte[] bytes) throws Exception {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/XP浏览器");
+        Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (target == null) throw new IllegalStateException("无法创建下载文件");
+        try (OutputStream out = getContentResolver().openOutputStream(target)) {
+            if (out == null) throw new IllegalStateException("无法写入下载文件");
+            out.write(bytes);
+            out.flush();
+        }
     }
 
     @Override

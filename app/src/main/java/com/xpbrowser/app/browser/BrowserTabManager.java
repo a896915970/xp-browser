@@ -310,6 +310,9 @@ public class BrowserTabManager {
             settings.setSupportZoom(!locked);
             settings.setBuiltInZoomControls(!locked);
             settings.setDisplayZoomControls(false);
+            tab.webView.setLongClickable(!locked);
+            tab.webView.setOnLongClickListener(locked ? v -> true : null);
+            tab.webView.setHapticFeedbackEnabled(!locked);
         }
         XpLog.i("TabManager", "locked=" + locked + " zoom=" + (!locked));
     }
