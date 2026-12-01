@@ -29,9 +29,10 @@ public final class PrivacyInjector {
         boolean dns = PrivacySettings.blockDnsPrefetch(context);
         if (!webrtc && !dns) return;
         String script = "(function(){\n"
-                + (webrtc ? "try{var deny=function(){throw new DOMException('WebRTC disabled','NotAllowedError');};"
-                    + "window.RTCPeerConnection=deny;window.webkitRTCPeerConnection=deny;"
-                    + "window.RTCDataChannel=deny;}catch(e){}\n" : "")
+                + (webrtc ? "try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,configurable:true});"
+                    + "Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,configurable:true});"
+                    + "Object.defineProperty(window,'RTCDataChannel',{value:undefined,configurable:true});"
+                    + "}catch(e){try{window.RTCPeerConnection=undefined;window.webkitRTCPeerConnection=undefined;}catch(x){}}\n" : "")
                 + (dns ? "try{var clean=function(){try{document.querySelectorAll('link[rel=\"dns-prefetch\"],link[rel=\"preconnect\"],link[rel=\"prefetch\"]').forEach(function(n){n.remove();});}catch(e){}};"
                     + "clean();try{new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});}catch(e){} }catch(e){}\n" : "")
                 + "})();";

@@ -184,7 +184,7 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = new TextView(this);
-        note.setText("XP浏览器 0.9.11 · 隐私防护");
+        note.setText("XP浏览器 0.9.12 · 隐私防护");
         note.setTextColor(ThemeManager.subtext(this));
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
