@@ -23,7 +23,6 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.net.Uri;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -91,15 +90,52 @@ public class MainActivity extends Activity implements ChromeView.Listener,
             main.postDelayed(this, 600);
         }
     };
+    // 自动重新锁定：用同一个 Runnable，重复调度前先取消，避免多次页面加载叠加多个任务。
+    private final Runnable relockRunnable = new Runnable() {
+        @Override public void run() {
+            if (!locked) lock();
+        }
+    };
+    // 旋转提示的自动隐藏：用同一个 Runnable，提示被重建时先取消旧的，避免新提示被旧定时器提前关掉。
+    private final Runnable rotationPromptHider = new Runnable() {
+        @Override public void run() {
+            if (rotationPrompt == null) return;
+            suppressedRotationTarget = rotationPromptTarget;
+            hideRotationPrompt();
+        }
+    };
     private ValueCallback<Uri[]> filePathCallback;
-    private ValueCallback<Uri[]> pendingFileCallback;
-    private WebChromeClient.FileChooserParams pendingFileParams;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+    private PredictiveBack predictiveBack;
     private View errorOverlay;
     private AlertDialog tabsDialog;
     private android.view.OrientationEventListener orientationEventListener;
     private TextView rotationPrompt;
     private int rotationPromptTarget = -1;
     private int suppressedRotationTarget = -1;
+
+    /**
+     * Android 13+ 的返回手势回调。
+     * targetSdk 36 默认启用预测性返回，此时系统不再调用 onBackPressed() / KEYCODE_BACK，
+     * 所以必须注册 OnBackInvokedCallback，锁定态的返回拦截才会继续生效。
+     * 放在单独的内部类里，避免 API 31/32 上加载到 API 33 的类型。
+     */
+    @android.annotation.TargetApi(33)
+    private static final class PredictiveBack {
+        private final Activity activity;
+        private final android.window.OnBackInvokedCallback callback;
+
+        PredictiveBack(Activity activity, Runnable onBack) {
+            this.activity = activity;
+            this.callback = onBack::run;
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        }
+
+        void unregister() {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(callback);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -154,7 +190,10 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         unlockDot.setLocked(false);
         updateContentInsets();
         applyProxyOnStartup();
-        main.post(aiIndicatorTicker);
+
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            predictiveBack = new PredictiveBack(this, this::handleBack);
+        }
     }
 
     private void applySettingsToTabs() {
@@ -280,13 +319,11 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         params.gravity = Gravity.BOTTOM | Gravity.END;
         params.setMargins(0, 0, dp(16), dp(92));
         root.addView(rotationPrompt, params);
-        root.postDelayed(() -> {
-            suppressedRotationTarget = targetOrientation;
-            hideRotationPrompt();
-        }, 1500);
+        root.postDelayed(rotationPromptHider, 1500);
     }
 
     private void hideRotationPrompt() {
+        root.removeCallbacks(rotationPromptHider);
         if (rotationPrompt != null) {
             root.removeView(rotationPrompt);
             rotationPrompt = null;
@@ -297,13 +334,28 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     @Override
     protected void onDestroy() {
         main.removeCallbacks(aiIndicatorTicker);
+        main.removeCallbacks(relockRunnable);
+        if (root != null) root.removeCallbacks(rotationPromptHider);
+        if (predictiveBack != null) {
+            predictiveBack.unregister();
+            predictiveBack = null;
+        }
         if (orientationEventListener != null) orientationEventListener.disable();
         super.onDestroy();
     }
 
     @Override
+    protected void onPause() {
+        // 退到后台后不需要再刷新 AI 运行指示灯。
+        main.removeCallbacks(aiIndicatorTicker);
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        main.removeCallbacks(aiIndicatorTicker);
+        main.post(aiIndicatorTicker);
         if (!lastThemeKey.equals(ThemeManager.mode(this))) {
             XpLog.i("Theme", "theme changed, recreating");
             recreate();
@@ -370,6 +422,7 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     }
 
     private void lock() {
+        main.removeCallbacks(relockRunnable);
         settings.edit().putInt("locked_orientation", getResources().getConfiguration().orientation).apply();
         locked = true;
         tabManager.setLocked(true);
@@ -407,6 +460,14 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     }
 
     private void handleBack() {
+        // 网页视频全屏时，返回先退出全屏，而不是后退网页。
+        // 锁定态仍然遵守“返回开/关”开关，保持防误触语义。
+        if (fullscreenContainer != null && fullscreenContainer.getVisibility() == View.VISIBLE) {
+            if (!locked || settings.getBoolean("lock_swipe_back", false)) {
+                exitCustomView();
+            }
+            return;
+        }
         if (errorOverlay != null) {
             removeErrorOverlay();
             WebView errorView = webView();
@@ -433,6 +494,22 @@ public class MainActivity extends Activity implements ChromeView.Listener,
             view.loadUrl(HOME);
         }
         // 已经退到主页或返回终点，停住，不退出 App。
+    }
+
+    /** 主动退出网页全屏视频：通知 WebView，并确保本地全屏容器被清理。 */
+    private void exitCustomView() {
+        WebChromeClient.CustomViewCallback callback = customViewCallback;
+        if (callback != null) {
+            try {
+                callback.onCustomViewHidden();
+            } catch (Exception e) {
+                XpLog.w("Fullscreen", "onCustomViewHidden failed: " + e.getMessage());
+            }
+        }
+        // 如果上面的回调没有触发 onHideCustomView，这里兜底清理。
+        if (fullscreenContainer.getVisibility() == View.VISIBLE) {
+            onHideCustomView();
+        }
     }
 
     @Override
@@ -630,6 +707,10 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         if (webView() == null) return;
         if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("file://")) {
             webView().loadUrl(value);
+        } else if (value.matches("^(localhost|\\d{1,3}(\\.\\d{1,3}){3})([:/?#].*)?$")) {
+            // localhost 和 IPv4 地址（局域网设备、本机服务）按网址打开，而不是当成搜索词发给搜索引擎。
+            // 这类地址通常没有 HTTPS，所以用 http://。
+            webView().loadUrl("http://" + value);
         } else if (value.matches("^[\\w.-]+\\.[a-zA-Z]{2,}([:/?#].*)?$")) {
             webView().loadUrl("https://" + value);
         } else {
@@ -964,7 +1045,10 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         try {
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setMimeType(mimeType);
-            request.addRequestHeader("User-Agent", userAgent);
+            if (userAgent != null) request.addRequestHeader("User-Agent", userAgent);
+            // 需要登录态的下载必须带上网页的 Cookie，否则服务器会返回登录页或 403。
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
             String filename = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
             request.setTitle(filename);
             request.setDescription("XP浏览器下载");
@@ -1010,6 +1094,8 @@ public class MainActivity extends Activity implements ChromeView.Listener,
             return;
         }
         Toast.makeText(this, "代理下载中…", Toast.LENGTH_SHORT).show();
+        // 在主线程先取 Cookie，再交给后台线程使用。
+        final String cookie = CookieManager.getInstance().getCookie(url);
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
@@ -1017,6 +1103,7 @@ public class MainActivity extends Activity implements ChromeView.Listener,
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(120000);
                 if (userAgent != null) conn.setRequestProperty("User-Agent", userAgent);
+                if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
                 String mime = mimeType == null || mimeType.isEmpty()
@@ -1135,7 +1222,9 @@ public class MainActivity extends Activity implements ChromeView.Listener,
                     + (active.desktopMode ? "desktop" : "mobile") + "')", null);
         }
         if (settings.getBoolean("auto_relock", false) && !locked) {
-            main.postDelayed(this::lock, 1500);
+            // 先取消上一次还没触发的任务，只保留最后一次。
+            main.removeCallbacks(relockRunnable);
+            main.postDelayed(relockRunnable, 1500);
         }
         XpLog.i("Browser", "page finished: " + url);
     }
@@ -1152,6 +1241,7 @@ public class MainActivity extends Activity implements ChromeView.Listener,
 
     @Override
     public void onShowCustomView(View view, WebChromeClient.CustomViewCallback callback) {
+        customViewCallback = callback;
         fullscreenContainer.removeAllViews();
         fullscreenContainer.addView(view, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1166,46 +1256,54 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     public void onShowFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
         if (filePathCallback != null) filePathCallback.onReceiveValue(null);
         filePathCallback = callback;
-        if (android.os.Build.VERSION.SDK_INT <= 32
-                && checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            pendingFileCallback = callback;
-            pendingFileParams = params;
-            requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, 1002);
-            return;
-        }
+        // ACTION_OPEN_DOCUMENT 走系统文件选择器（SAF），不需要 READ_EXTERNAL_STORAGE 权限。
         launchFileChooser(callback, params);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 1002 && pendingFileCallback != null) {
-            ValueCallback<Uri[]> callback = pendingFileCallback;
-            WebChromeClient.FileChooserParams params = pendingFileParams;
-            pendingFileCallback = null;
-            pendingFileParams = null;
-            launchFileChooser(callback, params);
-        }
     }
 
     private void launchFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
         try {
             android.content.Intent pick = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
             pick.addCategory(android.content.Intent.CATEGORY_OPENABLE);
-            pick.setType("*/*");
+
+            // accept 可能是 "image/*,video/*" 或 ".pdf,.docx"，这里统一转换成 MIME 类型列表。
+            java.util.LinkedHashSet<String> mimes = new java.util.LinkedHashSet<>();
             String[] accept = params.getAcceptTypes();
-            if (accept != null && accept.length > 0 && accept[0] != null && !accept[0].isEmpty()) {
-                pick.setType(accept[0].split(",")[0]);
+            if (accept != null) {
+                for (String group : accept) {
+                    if (group == null) continue;
+                    for (String token : group.split(",")) {
+                        String t = token.trim().toLowerCase(Locale.ROOT);
+                        if (t.isEmpty()) continue;
+                        if (t.startsWith(".")) {
+                            String m = android.webkit.MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(t.substring(1));
+                            if (m != null) mimes.add(m);
+                        } else if (t.contains("/")) {
+                            mimes.add(t);
+                        }
+                    }
+                }
             }
+            if (mimes.size() == 1) {
+                pick.setType(mimes.iterator().next());
+            } else {
+                pick.setType("*/*");
+                if (mimes.size() > 1) {
+                    pick.putExtra(android.content.Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+                }
+            }
+
             if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
                 pick.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
             }
             pick.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivityForResult(android.content.Intent.createChooser(pick, "选择文件"), 1001);
             XpLog.i("FileChooser", "opened mode=" + params.getMode()
-                    + " accept=" + java.util.Arrays.toString(params.getAcceptTypes()));
+                    + " accept=" + java.util.Arrays.toString(params.getAcceptTypes())
+                    + " mimes=" + mimes);
         } catch (Exception e) {
+            // 必须回调 null，否则网页上的 <input type=file> 会一直挂起。
+            callback.onReceiveValue(null);
             filePathCallback = null;
             XpLog.e("FileChooser", "open failed", e);
             Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
@@ -1323,16 +1421,39 @@ public class MainActivity extends Activity implements ChromeView.Listener,
 
     @Override
     public void onPermissionRequest(PermissionRequest request) {
-        runOnUiThread(() -> new AlertDialog.Builder(this)
-                .setTitle("网站权限请求")
-                .setMessage("是否允许该网站使用：" + java.util.Arrays.toString(request.getResources()))
-                .setPositiveButton("允许", (d, w) -> request.grant(request.getResources()))
-                .setNegativeButton("拒绝", (d, w) -> request.deny())
-                .show());
+        runOnUiThread(() -> {
+            // 让用户看清是哪个网站在请求什么权限，而不是一串原始的 android.webkit.resource.* 字符串。
+            Uri originUri = request.getOrigin();
+            String origin = originUri == null ? "未知来源" : originUri.toString();
+            StringBuilder what = new StringBuilder();
+            for (String resource : request.getResources()) {
+                if (what.length() > 0) what.append("、");
+                what.append(describeWebPermission(resource));
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("网站权限请求")
+                    .setMessage(origin + "\n\n请求使用：" + what)
+                    .setPositiveButton("允许", (d, w) -> request.grant(request.getResources()))
+                    .setNegativeButton("拒绝", (d, w) -> request.deny())
+                    // 点对话框外面或按返回取消时也要明确拒绝，否则网页的请求会一直挂起。
+                    .setOnCancelListener(d -> request.deny())
+                    .show();
+        });
+    }
+
+    private String describeWebPermission(String resource) {
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) return "摄像头";
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) return "麦克风";
+        if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(resource)) return "受保护的媒体";
+        if (PermissionRequest.RESOURCE_MIDI_SYSEX.equals(resource)) return "MIDI 设备";
+        return resource;
     }
 
     @Override
     public void onHideCustomView() {
+        // 注意：这里不要再调用 customViewCallback.onCustomViewHidden()，
+        // 否则会和 exitCustomView() / WebView 的回调互相递归。
+        customViewCallback = null;
         fullscreenContainer.removeAllViews();
         fullscreenContainer.setVisibility(View.GONE);
         unlockDot.setVisibility(View.VISIBLE);
