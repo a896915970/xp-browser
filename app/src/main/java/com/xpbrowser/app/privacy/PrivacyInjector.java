@@ -8,6 +8,7 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.xpbrowser.app.core.XpLog;
+import com.xpbrowser.app.identity.IdentityProfile;
 
 import java.util.Collections;
 import java.util.Map;
@@ -28,7 +29,11 @@ public final class PrivacyInjector {
         boolean webrtc = PrivacySettings.blockWebrtc(context);
         boolean dns = PrivacySettings.blockDnsPrefetch(context);
         if (!webrtc && !dns) return;
+        boolean authCompat = IdentityProfile.load(context).authCompat;
         String script = "(function(){\n"
+                + (authCompat
+                    ? "  if (/(^|\\.)(google\\.(com|co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2,3})|gstatic\\.com|googleusercontent\\.com|googleapis\\.com|youtube\\.com|claude\\.ai|anthropic\\.com|cloudflare\\.com|challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net)$/.test(location.hostname)) return;\n"
+                    : "")
                 + (webrtc ? "try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,configurable:true});"
                     + "Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,configurable:true});"
                     + "Object.defineProperty(window,'RTCDataChannel',{value:undefined,configurable:true});"

@@ -23,6 +23,7 @@ import androidx.webkit.WebViewFeature;
 import com.xpbrowser.app.core.XpLog;
 import com.xpbrowser.app.data.BrowserDatabase;
 import com.xpbrowser.app.home.HomeBridge;
+import com.xpbrowser.app.identity.IdentityProfile;
 import com.xpbrowser.app.privacy.PrivacyInjector;
 import com.xpbrowser.app.privacy.PrivacySettings;
 import com.xpbrowser.app.identity.IdentityInjector;
@@ -159,6 +160,14 @@ public class BrowserTabManager {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                try {
+                    String host = android.net.Uri.parse(url).getHost();
+                    boolean authCompat = identityProfile != null && identityProfile.authCompat;
+                    boolean authHost = authCompat && host != null && host.matches(
+                            "(^|\\.)(google\\.(com|co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2,3})|gstatic\\.com|googleusercontent\\.com|googleapis\\.com|youtube\\.com|claude\\.ai|anthropic\\.com|cloudflare\\.com|challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net)$");
+                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(
+                            view, authHost || !PrivacySettings.blockThirdPartyCookies(activity));
+                } catch (Throwable ignored) {}
                 if (identityProfile != null) IdentityInjector.apply(view, identityProfile);
                 BrowserTab started = findTab(view);
                 if (started != null) listener.onPageStarted(started, url);
