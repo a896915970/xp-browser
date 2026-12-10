@@ -184,7 +184,7 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = new TextView(this);
-        note.setText("XP浏览器 0.9.13 · 隐私防护");
+        note.setText("XP浏览器 0.9.14 · 隐私防护");
         note.setTextColor(ThemeManager.subtext(this));
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -582,6 +582,14 @@ public class SettingsActivity extends Activity {
         languageLock.setChecked(profile.languageLocked);
         root.addView(languageLock);
 
+        CheckBox skipGoogle = new CheckBox(this);
+        skipGoogle.setText("Google 系站点跳过伪装（兼容 Gemini / 登录，可能暴露真实时区）");
+        skipGoogle.setTextColor(ThemeManager.text(this));
+        skipGoogle.setTextSize(13);
+        skipGoogle.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF4DA3FF));
+        skipGoogle.setChecked(profile.skipGoogleInjection);
+        root.addView(skipGoogle);
+
         EditText timezone = edit("时区，例如 Asia/Tokyo", profile.timezone, InputType.TYPE_CLASS_TEXT);
         EditText language = edit("语言，例如 ja-JP", profile.language, InputType.TYPE_CLASS_TEXT);
         EditText lat = edit("纬度", profile.hasGeo() ? String.valueOf(profile.latitude) : "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
@@ -624,6 +632,7 @@ public class SettingsActivity extends Activity {
             profile.enabled = enabled.isChecked();
             profile.timezone = timezone.getText().toString().trim();
             profile.languageLocked = languageLock.isChecked();
+            profile.skipGoogleInjection = skipGoogle.isChecked();
             profile.language = language.getText().toString().trim();
             if (profile.languageLocked && profile.language.isEmpty()) profile.language = "zh-CN";
             try { profile.latitude = Double.parseDouble(lat.getText().toString().trim()); }

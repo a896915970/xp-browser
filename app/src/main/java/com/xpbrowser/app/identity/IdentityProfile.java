@@ -8,6 +8,8 @@ public class IdentityProfile {
     public String timezone = "";
     public String language = "zh-CN";
     public boolean languageLocked = true;
+    /** Google 系站点是否跳过伪装（兼容 Gemini/登录，默认关闭以保护隐私）。 */
+    public boolean skipGoogleInjection = false;
     public double latitude = Double.NaN;
     public double longitude = Double.NaN;
 
@@ -22,6 +24,7 @@ public class IdentityProfile {
         profile.timezone = prefs.getString("timezone", "");
         boolean hadLockSetting = prefs.contains("language_locked");
         profile.languageLocked = prefs.getBoolean("language_locked", true);
+        profile.skipGoogleInjection = prefs.getBoolean("skip_google_injection", false);
         profile.language = prefs.getString("language", "zh-CN");
         if (!hadLockSetting) {
             // 旧版本自动同步成了代理语言，这里迁移回默认中文锁定。
@@ -40,6 +43,7 @@ public class IdentityProfile {
                 .putString("timezone", timezone)
                 .putString("language", language)
                 .putBoolean("language_locked", languageLocked)
+                .putBoolean("skip_google_injection", skipGoogleInjection)
                 .putLong("latitude", Double.doubleToLongBits(latitude))
                 .putLong("longitude", Double.doubleToLongBits(longitude))
                 .apply();

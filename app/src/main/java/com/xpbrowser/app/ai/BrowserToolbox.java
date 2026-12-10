@@ -3,7 +3,6 @@ package com.xpbrowser.app.ai;
 import android.content.Context;
 import android.webkit.WebView;
 
-import com.xpbrowser.app.browser.BrowserSession;
 import com.xpbrowser.app.core.ThemeManager;
 import com.xpbrowser.app.core.XpLog;
 import com.xpbrowser.app.data.BrowserDatabase;
@@ -19,20 +18,19 @@ import java.util.List;
 public final class BrowserToolbox {
     private BrowserToolbox() {}
 
-    public static String execute(Context context, WebView backgroundWebView, JSONObject action) {
+    /** targetView 是 AI 当前操作的标签页（用户正在看的那个）。 */
+    public static String execute(Context context, WebView targetView, JSONObject action) {
         JSONObject result = new JSONObject();
         try {
             String type = action.optString("type", "");
             result.put("ok", true);
             switch (type) {
                 case "open_url": {
-                    String url = action.optString("url", "");
-                    String target = action.optString("target", "background");
-                    WebView targetView = "active".equals(target)
-                            ? BrowserSession.getActive() : backgroundWebView;
+                    String url = WebViewAutomationController.normalizeUrl(action.optString("url", ""));
+                    if (url == null) throw new IllegalArgumentException("只允许打开 http/https 网址");
                     if (targetView == null) throw new IllegalStateException("目标页面不可用");
                     targetView.loadUrl(url);
-                    result.put("message", "已打开 " + url + " 到 " + target);
+                    result.put("message", "已打开 " + url);
                     break;
                 }
                 case "add_bookmark": {
@@ -60,11 +58,11 @@ public final class BrowserToolbox {
                 }
                 case "add_home_shortcut":
                 case "edit_home_shortcut": {
+                    String name = action.optString("name", "快捷方式");
                     JSONObject item = new JSONObject();
-                    item.put("name", action.optString("name", "快捷方式"));
+                    item.put("name", name);
                     item.put("url", action.optString("url", ""));
-                    item.put("icon", action.optString("icon",
-                            action.optString("name", "?").substring(0, 1)));
+                    item.put("icon", action.optString("icon", name.isEmpty() ? "?" : name.substring(0, 1)));
                     item.put("desktop", action.optBoolean("desktop", false));
                     item.put("iconUrl", action.optString("iconUrl", ""));
                     HomeShortcutStore.addOrUpdate(context, item);
@@ -133,6 +131,26 @@ public final class BrowserToolbox {
                 return true;
             default:
                 return false;
+        }
+    }
+
+    /** 会删除用户数据的工具：由代码强制要求用户确认，而不是只靠提示词。 */
+    public static boolean isDestructive(String type) {
+        switch (type) {
+            case "remove_bookmark": case "remove_home_shortcut": case "clear_history":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public static String describe(JSONObject action) {
+        String type = action.optString("type", "");
+        switch (type) {
+            case "remove_bookmark": return "删除书签 " + action.optString("url", "");
+            case "remove_home_shortcut": return "删除主页快捷方式 " + action.optString("url", "");
+            case "clear_history": return "清空全部历史记录";
+            default: return type;
         }
     }
 }

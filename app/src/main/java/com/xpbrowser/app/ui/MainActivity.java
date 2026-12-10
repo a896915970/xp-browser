@@ -65,7 +65,7 @@ import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity implements ChromeView.Listener,
-        BrowserTabManager.Listener, UnlockDot.Listener {
+        BrowserTabManager.Listener, UnlockDot.Listener, com.xpbrowser.app.ai.AiAgentSession.Host {
 
     private static final String HOME = "file:///android_asset/home.html";
 
@@ -105,6 +105,10 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         }
     };
     private ValueCallback<Uri[]> filePathCallback;
+    private AgentPill agentPill;
+    private final Runnable agentPillHider = () -> {
+        if (agentPill != null) agentPill.hide();
+    };
     private WebChromeClient.CustomViewCallback customViewCallback;
     private PredictiveBack predictiveBack;
     private View errorOverlay;
@@ -157,6 +161,23 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         chrome = new ChromeView(this, this);
         root.addView(chrome, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        agentPill = new AgentPill(this, new AgentPill.Listener() {
+            @Override public void onStop() {
+                com.xpbrowser.app.ai.AiAgentSession.get().stop("已手动停止 AI 任务。");
+            }
+            @Override public void onOpen() {
+                startActivity(new Intent(MainActivity.this, AiActivity.class));
+            }
+            @Override public void onDismiss() {
+                main.removeCallbacks(agentPillHider);
+            }
+        });
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.gravity = Gravity.BOTTOM;
+        pillParams.setMargins(dp(14), 0, dp(14), dp(82));
+        root.addView(agentPill, pillParams);
 
         unlockDot = new UnlockDot(this, this);
         FrameLayout.LayoutParams dotParams = new FrameLayout.LayoutParams(dp(38), dp(38));
@@ -335,6 +356,7 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     protected void onDestroy() {
         main.removeCallbacks(aiIndicatorTicker);
         main.removeCallbacks(relockRunnable);
+        main.removeCallbacks(agentPillHider);
         if (root != null) root.removeCallbacks(rotationPromptHider);
         if (predictiveBack != null) {
             predictiveBack.unregister();
@@ -348,6 +370,7 @@ public class MainActivity extends Activity implements ChromeView.Listener,
     protected void onPause() {
         // 退到后台后不需要再刷新 AI 运行指示灯。
         main.removeCallbacks(aiIndicatorTicker);
+        com.xpbrowser.app.ai.AiAgentSession.get().setHost(null);
         super.onPause();
     }
 
@@ -356,6 +379,8 @@ public class MainActivity extends Activity implements ChromeView.Listener,
         super.onResume();
         main.removeCallbacks(aiIndicatorTicker);
         main.post(aiIndicatorTicker);
+        // 只有浏览器在前台时才接收 AI 的确认/提问弹窗；不在前台时会挂起，回来再弹
+        com.xpbrowser.app.ai.AiAgentSession.get().setHost(this);
         if (!lastThemeKey.equals(ThemeManager.mode(this))) {
             XpLog.i("Theme", "theme changed, recreating");
             recreate();
@@ -1489,6 +1514,46 @@ public class MainActivity extends Activity implements ChromeView.Listener,
             enterImmersive();
             root.postDelayed(this::enterImmersive, 250);
         }
+    }
+
+    // ---------------- AI 代理：状态条 / 确认 / 提问 ----------------
+
+    @Override
+    public void onAgentStatus(boolean running, String phase, String detail, int step, int max) {
+        if (agentPill == null) return;
+        main.removeCallbacks(agentPillHider);
+        agentPill.setState(running, phase, detail, step, max);
+        // 任务结束后保留结果 10 秒，点“查看”可打开完整对话
+        if (!running && phase != null && !phase.isEmpty()) main.postDelayed(agentPillHider, 10000);
+    }
+
+    @Override
+    public void confirm(String title, String message,
+                        com.xpbrowser.app.ai.AiAgentSession.ConfirmCallback callback) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setCancelable(false)
+                .setPositiveButton("允许", (d, w) -> callback.onResult(true))
+                .setNegativeButton("拒绝", (d, w) -> callback.onResult(false))
+                .show();
+    }
+
+    @Override
+    public void ask(String question, com.xpbrowser.app.ai.AiAgentSession.AskCallback callback) {
+        EditText input = new EditText(this);
+        input.setMaxLines(4);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(input);
+        new AlertDialog.Builder(this)
+                .setTitle("AI 需要你的回复")
+                .setMessage(question)
+                .setView(box)
+                .setCancelable(false)
+                .setPositiveButton("发送", (d, w) -> callback.onResult(input.getText().toString()))
+                .setNegativeButton("取消任务", (d, w) -> callback.onResult(null))
+                .show();
     }
 
     private int dp(int value) {

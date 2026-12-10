@@ -1,79 +1,143 @@
 package com.xpbrowser.app.ai;
 
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.webkit.WebView;
 
 import com.xpbrowser.app.core.XpLog;
 
 import org.json.JSONObject;
 
+import java.util.function.BooleanSupplier;
+
+/**
+ * 在“用户正在看的真实标签页”里读取页面、执行动作。
+ * 页面端逻辑在 assets/xp_agent.js；页面本身不会获得任何 JavascriptInterface。
+ * observe / act 的结果都是 JSON 对象文本（不再是被二次转义的字符串）。
+ */
 public class WebViewAutomationController implements AutomationController {
+    private final Handler main = new Handler(Looper.getMainLooper());
+
     @Override
     public void observe(WebView webView, Callback callback) {
-        if (webView == null) { callback.onError("no webview"); return; }
-        String js = "(function(){try{"
-                + "function sel(el){if(el.id)return '#'+CSS.escape(el.id);if(el.name)return el.tagName.toLowerCase()+'[name=\"'+el.name.replace(/\"/g,'\\\"')+'\"]';if(el.getAttribute('aria-label'))return el.tagName.toLowerCase()+'[aria-label=\"'+el.getAttribute('aria-label')+'\"]';return null;}"
-                + "var links=[];var inputs=[];"
-                + "document.querySelectorAll('a').forEach(function(a,i){if(i<80)links.push({i:i,text:(a.innerText||'').slice(0,120),href:a.href,selector:sel(a)});});"
-                + "document.querySelectorAll('input,textarea,button,select').forEach(function(el,i){if(i<80)inputs.push({i:i,tag:el.tagName,type:el.type||'',name:el.name||'',id:el.id||'',placeholder:el.placeholder||'',text:(el.innerText||'') .slice(0,120),selector:sel(el)});});"
-                + "return JSON.stringify({url:location.href,title:document.title,text:(document.body?document.body.innerText:'').slice(0,12000),links:links,controls:inputs,scrollY:window.scrollY,height:document.body?document.body.scrollHeight:0});"
-                + "}catch(e){return JSON.stringify({error:String(e)});}})();";
-        webView.evaluateJavascript(js, value -> {
-            XpLog.i("Automation", "observe result length=" + (value == null ? 0 : value.length()));
-            callback.onResult(value);
-        });
+        if (webView == null) { callback.onError("没有可用的页面"); return; }
+        try {
+            webView.evaluateJavascript(AgentScript.wrap(webView.getContext(), "window.__xpa.snapshot()"), value -> {
+                if (value == null || "null".equals(value) || value.isEmpty()) {
+                    callback.onError("页面没有返回内容（可能还在加载）");
+                } else {
+                    callback.onResult(value);
+                }
+            });
+        } catch (Exception e) {
+            callback.onError(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
     }
 
     @Override
     public void act(WebView webView, JSONObject action, Callback callback) {
-        if (webView == null || action == null) { callback.onError("bad action"); return; }
+        if (webView == null) { callback.onError("没有可用的页面"); return; }
         String type = action.optString("type", "");
-        String selector = action.optString("selector", "");
-        String text = action.optString("text", "");
-        int dy = action.optInt("dy", 0);
-        String js;
-        if ("click".equals(type)) {
-            js = "(function(){var el=document.querySelector(" + JSONObject.quote(selector) + ");if(!el)return 'not found';el.click();return 'ok';})();";
-        } else if ("clickText".equals(type)) {
-            String clickText = action.optString("text", "");
-            js = "(function(){var t=" + JSONObject.quote(clickText) + ";"
-                    + "var all=document.querySelectorAll('a,button,[role=button],input[type=submit]');"
-                    + "for(var i=0;i<all.length;i++){var el=all[i];var s=(el.innerText||el.value||'').trim();"
-                    + "if(s.indexOf(t)>=0){el.click();return 'clicked: '+s;}}return 'not found: '+t;})();";
-        } else if ("type".equals(type)) {
-            boolean submit = action.optBoolean("submit", false);
-            js = "(function(){var el=document.querySelector(" + JSONObject.quote(selector) + ");if(!el)return 'not found';el.focus();el.value=" + JSONObject.quote(text) + ";"
-                    + "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));"
-                    + (submit ? "if(el.form){if(el.form.requestSubmit)el.form.requestSubmit();else el.form.submit();}" : "")
-                    + "return 'ok';})();";
-        } else if ("scroll".equals(type)) {
-            js = "window.scrollBy(0," + dy + ");'ok';";
-        } else if ("back".equals(type)) {
-            if (webView.canGoBack()) webView.goBack();
-            callback.onResult("{\"ok\":true}");
-            return;
-        } else if ("navigate".equals(type)) {
-            webView.loadUrl(action.optString("url", "about:blank"));
-            callback.onResult("{\"ok\":true}");
-            return;
-        } else if ("wait".equals(type)) {
-            long ms = action.optLong("ms", 800);
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                    () -> callback.onResult("{\"ok\":true}"), Math.min(ms, 5000));
-            return;
-        } else {
-            callback.onError("unsupported action: " + type);
-            return;
+        try {
+            switch (type) {
+                case "navigate": {
+                    String url = normalizeUrl(action.optString("url", ""));
+                    if (url == null) { callback.onError("只允许打开 http/https 网址"); return; }
+                    webView.loadUrl(url);
+                    callback.onResult(result(true, "已打开 " + url));
+                    return;
+                }
+                case "back": {
+                    if (webView.canGoBack()) {
+                        webView.goBack();
+                        callback.onResult(result(true, "已后退"));
+                    } else {
+                        callback.onResult(result(false, "没有可后退的历史"));
+                    }
+                    return;
+                }
+                case "wait": {
+                    long ms = Math.max(200, Math.min(action.optLong("ms", 1000), 5000));
+                    main.postDelayed(() -> callback.onResult(result(true, "已等待 " + ms + "ms")), ms);
+                    return;
+                }
+                default:
+                    webView.evaluateJavascript(
+                            AgentScript.wrap(webView.getContext(), "window.__xpa.act(" + action + ")"), value -> {
+                                if (value == null || "null".equals(value)) {
+                                    callback.onError("页面没有响应（可能正在跳转）");
+                                } else {
+                                    callback.onResult(value);
+                                }
+                            });
+            }
+        } catch (Exception e) {
+            callback.onError(e.getMessage() == null ? e.toString() : e.getMessage());
         }
-        webView.evaluateJavascript(js, value -> {
-            XpLog.i("Automation", "act " + type + " => " + value);
-            callback.onResult(value == null ? "null" : value);
-        });
     }
 
+    /** 保留旧接口：运行一段脚本。AI 代理已不再使用它。 */
     @Override
     public void runScript(WebView webView, String script, Callback callback) {
-        if (webView == null) { callback.onError("no webview"); return; }
-        XpLog.w("Automation", "runScript length=" + (script == null ? 0 : script.length()));
-        webView.evaluateJavascript(script, value -> callback.onResult(value == null ? "null" : value));
+        if (webView == null) { callback.onError("没有可用的页面"); return; }
+        webView.evaluateJavascript("(function(){try{return String(eval(" + JSONObject.quote(script) + "));}catch(e){return 'ERR:'+e;}})()",
+                value -> callback.onResult(value == null ? "" : value));
+    }
+
+    /**
+     * 等页面“稳定”：加载完成 + DOM 在 600ms 内没有变化。
+     * 至少等 minWaitMs，最多等 timeoutMs；alive 返回 false 时直接放弃。
+     */
+    public void settle(WebView webView, long minWaitMs, long timeoutMs, BooleanSupplier alive, Runnable done) {
+        final long start = SystemClock.uptimeMillis();
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (!alive.getAsBoolean()) return;
+                if (SystemClock.uptimeMillis() - start >= timeoutMs) { done.run(); return; }
+                try {
+                    webView.evaluateJavascript(AgentScript.wrap(webView.getContext(), "window.__xpa.settle()"), value -> {
+                        if (!alive.getAsBoolean()) return;
+                        boolean ok = false;
+                        try {
+                            JSONObject o = new JSONObject(value);
+                            ok = "complete".equals(o.optString("ready"))
+                                    && o.optLong("quiet") >= 600
+                                    && webView.getProgress() >= 100;
+                        } catch (Exception ignored) {}
+                        if (ok) done.run(); else main.postDelayed(this, 250);
+                    });
+                } catch (Exception e) {
+                    XpLog.w("Automation", "settle failed: " + e.getMessage());
+                    done.run();
+                }
+            }
+        };
+        main.postDelayed(poll, minWaitMs);
+    }
+
+    /** 清除页面上的 AI 高亮框。 */
+    public void clearHighlight(WebView webView) {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript("window.__xpa&&window.__xpa.clear&&window.__xpa.clear()", null);
+        } catch (Exception ignored) {}
+    }
+
+    static String normalizeUrl(String raw) {
+        String u = raw == null ? "" : raw.trim();
+        if (u.isEmpty()) return null;
+        String lower = u.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return u;
+        if (lower.contains(":") && !lower.matches("^[a-z0-9.-]+:\\d+.*")) return null; // javascript: file: content: intent: 等
+        return "https://" + u;
+    }
+
+    private static String result(boolean ok, String msg) {
+        try {
+            return new JSONObject().put("ok", ok).put("msg", msg).toString();
+        } catch (Exception e) {
+            return "{\"ok\":" + ok + "}";
+        }
     }
 }

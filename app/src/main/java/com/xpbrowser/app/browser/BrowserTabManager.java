@@ -48,12 +48,6 @@ public class BrowserTabManager {
     }
 
     private static final String HOME = "file:///android_asset/home.html";
-    private static final String DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    + "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-    private static final String MOBILE_UA =
-            "Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 "
-                    + "(KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36";
 
     private final Activity activity;
     private final FrameLayout container;
@@ -76,8 +70,9 @@ public class BrowserTabManager {
     public void setTabDesktopMode(BrowserTab tab, boolean enabled) {
         if (tab == null) return;
         tab.desktopMode = enabled;
+        // UA、X-Requested-With、Client Hints 一起切换，保持彼此一致
+        UserAgents.configure(tab.webView, enabled);
         WebSettings settings = tab.webView.getSettings();
-        settings.setUserAgentString(enabled ? DESKTOP_UA : MOBILE_UA);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         tab.webView.setInitialScale(0);
@@ -127,7 +122,8 @@ public class BrowserTabManager {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        settings.setUserAgentString(MOBILE_UA);
+        // UA 取自真实 WebView 版本，并去掉 X-Requested-With、修正 Client Hints
+        UserAgents.configure(webView, false);
         if (incognito) {
             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
             // 主页快捷方式使用 localStorage；无痕标签仍保留本地存储以显示主页配置。
@@ -151,8 +147,7 @@ public class BrowserTabManager {
                     BrowserTab tab = findTab(view);
                     if (tab != null && target != null) {
                         tab.desktopMode = desktop;
-                        WebSettings settings = tab.webView.getSettings();
-                        settings.setUserAgentString(desktop ? DESKTOP_UA : MOBILE_UA);
+                        UserAgents.configure(tab.webView, desktop);
                         tab.webView.loadUrl(target);
                         listener.onTabStateChanged(tab);
                     }

@@ -17,6 +17,14 @@ import java.util.WeakHashMap;
 public final class IdentityInjector {
     private static final Map<WebView, ScriptHandler> HANDLERS = new WeakHashMap<>();
 
+    /**
+     * 这些站点不做时区/语言/定位伪装。
+     * 原因：Gemini、Google 登录等页面会检测原生函数是否被改写（Intl、Date、navigator、geolocation 的 toString 等），
+     * 一旦发现就可能直接报错或拒绝服务。如果你更在意身份一致性，可以清空这个正则。
+     */
+    private static final String SKIP_HOSTS_REGEX =
+            "(^|\\.)(google\\.(com|co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2,3})|gstatic\\.com|googleusercontent\\.com|googleapis\\.com|youtube\\.com)$";
+
     private IdentityInjector() {}
 
     public static void apply(WebView webView, IdentityProfile profile) {
@@ -53,6 +61,9 @@ public final class IdentityInjector {
             }
         } catch (Exception ignored) {}
         return "(function(){\n" +
+                (profile.skipGoogleInjection
+                    ? "  if (/" + SKIP_HOSTS_REGEX + "/.test(location.hostname)) return;\n"
+                    : "") +
                 "  try {\n" +
                 "    var cfg = " + data + ";\n" +
                 "    if (cfg.tz) {\n" +
