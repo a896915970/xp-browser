@@ -23,7 +23,7 @@ public final class IdentityInjector {
      * 一旦发现就可能直接报错或拒绝服务。如果你更在意身份一致性，可以清空这个正则。
      */
     private static final String SKIP_HOSTS_REGEX =
-            "(^|\\.)(google\\.(com|co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2,3})|gstatic\\.com|googleusercontent\\.com|googleapis\\.com|youtube\\.com)$";
+            "(^|\\.)(google\\.(com|co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2,3})|gstatic\\.com|googleusercontent\\.com|googleapis\\.com|youtube\\.com|claude\\.ai|anthropic\\.com|cloudflare\\.com|challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net)$";
 
     private IdentityInjector() {}
 
@@ -60,8 +60,9 @@ public final class IdentityInjector {
                 data.put("lng", profile.longitude);
             }
         } catch (Exception ignored) {}
+        boolean skipAuth = profile.authCompat || profile.skipGoogleInjection;
         return "(function(){\n" +
-                (profile.skipGoogleInjection
+                (skipAuth
                     ? "  if (/" + SKIP_HOSTS_REGEX + "/.test(location.hostname)) return;\n"
                     : "") +
                 "  try {\n" +

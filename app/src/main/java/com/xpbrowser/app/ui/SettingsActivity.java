@@ -184,7 +184,7 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = new TextView(this);
-        note.setText("XP浏览器 0.9.14 · 隐私防护");
+        note.setText("XP浏览器 0.9.15 · 隐私防护");
         note.setTextColor(ThemeManager.subtext(this));
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -582,6 +582,14 @@ public class SettingsActivity extends Activity {
         languageLock.setChecked(profile.languageLocked);
         root.addView(languageLock);
 
+        CheckBox authCompat = new CheckBox(this);
+        authCompat.setText("登录/验证码站点兼容模式（跳过身份伪装，避免 Claude/Google 风控）");
+        authCompat.setTextColor(ThemeManager.text(this));
+        authCompat.setTextSize(13);
+        authCompat.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF4DA3FF));
+        authCompat.setChecked(profile.authCompat);
+        root.addView(authCompat);
+
         CheckBox skipGoogle = new CheckBox(this);
         skipGoogle.setText("Google 系站点跳过伪装（兼容 Gemini / 登录，可能暴露真实时区）");
         skipGoogle.setTextColor(ThemeManager.text(this));
@@ -632,6 +640,7 @@ public class SettingsActivity extends Activity {
             profile.enabled = enabled.isChecked();
             profile.timezone = timezone.getText().toString().trim();
             profile.languageLocked = languageLock.isChecked();
+            profile.authCompat = authCompat.isChecked();
             profile.skipGoogleInjection = skipGoogle.isChecked();
             profile.language = language.getText().toString().trim();
             if (profile.languageLocked && profile.language.isEmpty()) profile.language = "zh-CN";
